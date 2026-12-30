@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="es" dir="ltr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Bitácora técnica — vulnerabilidades, PoC y divulgación | tty503</title>
+<meta name="description" content="Bitácora técnica de tty503: openNDS v11.0.0 pre-auth RCE, Cacti 1.3.0, aaPanel 8.22.0, Jenkins 2.580.2, Drupal 11.4.6 y StackingDAO. Detalle técnico, PoC, reproducción, cronología y límites." />
+<meta name="author" content="Christian Márquez (tty503)" />
+<meta name="robots" content="index, follow" />
+<link rel="canonical" href="https://tty503.com/es/blog/" />
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="assets/blog.css" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="tty503" />
+<meta property="og:locale" content="es_VE" />
+<meta property="og:title" content="Bitácora técnica — vulnerabilidades, PoC y divulgación | tty503" />
+<meta property="og:description" content="Detalle técnico, PoC, reproducción y límites de los casos reportados en 2026: openNDS, Cacti, aaPanel, Jenkins, Drupal y StackingDAO." />
+<meta property="og:url" content="https://tty503.com/es/blog/" />
+<meta name="twitter:card" content="summary" />
+<meta name="twitter:site" content="@tty_503" />
+</head>
+<body>
+<div class="fx grain" aria-hidden="true"></div>
+<div class="fx scanlines" aria-hidden="true"></div>
+<div class="fx vignette" aria-hidden="true"></div>
+<div class="page">
+  <header class="topbar">
+    <div><span class="prompt">tty503@blog:~$</span> <span class="white">ls -la ./writeups</span></div>
+    <div class="right">
+      <nav class="langs" aria-label="Idiomas">
+        <a href="/es/" title="Español">es</a>
+        <span class="sep" aria-hidden="true">/</span>
+        <a href="/es/blog/" aria-current="page" title="Bitácora">blog</a>
+      </nav>
+      <span class="cursor" aria-hidden="true">█</span>
+    </div>
+  </header>
+
+  <main class="article">
+    <p class="kicker">writeups / divulgación pública</p>
+    <h1>Bitácora técnica</h1>
+    <p class="lede">Casos reportados en 2026: qué se demostró, cómo se reproduce, qué no demuestra y en qué fecha quedó cada cosa.</p>
+    <p class="meta2">Publicado 2026-12-30 · tty503 · Venezuela</p>
+
+    <div class="note">
+      Todo lo publicado aquí se trabajó en laboratorio propio, sobre código fuente y con evidencia reproducible.
+      Cada caso declara sus límites. Los casos cerrados sin evaluación se publican como divulgación técnica.
+    </div>
+
+    <h2>Posts</h2>
+    <ul class="postlist">
+      <li>
+        <div class="date">2026-12-30 · cronología</div>
+        <a href="cronologia-2026.html">Cronología de divulgación 2026: de la auditoría a la respuesta</a>
+        <p class="sum">Fechas, versiones, artefactos, tiempos de respuesta y estado final de cada caso. Sin intermediarios: el detalle técnico y su destino.</p>
+      </li>
+      <li>
+        <div class="date">2026-12-30 · CVE-2026-38820 diferencial · CWE-78</div>
+        <a href="opennds-v11-preauth-rce.html">openNDS v11.0.0: inyección de comandos pre-autenticación a root</a>
+        <p class="sum">Un GET desde el segmento cautivo ejecuta comandos como root. Sink en <code>eval ndsctl</code>, cadena <code>custom → auth_log</code>, payload <code>|{cmd,arg};#</code>, 3/3, control negativo, pcap, límite de alcanzabilidad medido (403 desde otra interfaz) y diferencial contra el parche <code>8c03750</code>.</p>
+      </li>
+      <li>
+        <div class="date">2026-12-30 · post-auth · Cacti</div>
+        <a href="cacti-1-3-0-casos.html">Cacti 1.3.0-dev: cuatro casos reportados</a>
+        <p class="sum">C-101 realm 2 → poller RCE como <code>www-data</code>; C-91 Template Editor → fuga de <code>include/config.php</code> → RCE; C-102 realm 1 → toma de admin (equivalente, según revisión); C-92 bypass de autorización de dispositivos y fuga de credenciales SNMP.</p>
+      </li>
+      <li>
+        <div class="date">2026-12-30 · alta severidad · aaPanel</div>
+        <a href="aapanel-8-22-session-restore-rce.html">aaPanel 8.22.0: bypass de autenticación por restauración de sesión → root</a>
+        <p class="sum">Cadena <code>panel_ssl_switch.json</code> → <code>restore_panel_ssl_switch_session()</code> → sesión admin → <code>AddCrontab</code> como root. PoC 3/3, controles negativos 3/3, cronología del envío (2026-11-06), ausencia de parche y de respuesta.</p>
+      </li>
+      <li>
+        <div class="date">2026-12-30 · no-default · Jenkins</div>
+        <a href="jenkins-2-580-self-registration-rce.html">Jenkins 2.580.2: auto-registro anónimo → administrador → RCE</a>
+        <p class="sum">Auto-registro con <code>allowsSignup=true</code> y <code>FullControlOnceLoggedInAuthorizationStrategy</code> → consola de scripts. Incluye K01: <code>FilePath.readFromTar</code> escribe fuera de la base de extracción en agentes.</p>
+      </li>
+      <li>
+        <div class="date">2026-12-30 · pre-auth · Drupal</div>
+        <a href="drupal-11-4-host-header-ato.html">Drupal 11.4.6: envenenamiento de Host en el reset de contraseña → toma de admin</a>
+        <p class="sum">Host header no validado → enlace de reset apunta al atacante → token capturado → <code>/admin</code> 200. Token de un solo uso no atómico (20/20), carrera de flood, enumeración por timing y TypeError 500. Mitigación <code>trusted_host_patterns</code> medida.</p>
+      </li>
+      <li>
+        <div class="date">2026-12-30 · contrato · StackingDAO</div>
+        <a href="stackingdao-genesis-nft-theft.html">StackingDAO: robo de NFT y STX del comprador en el mercado genesis</a>
+        <p class="sum"><code>buy-in-ustx</code> ejecuta un contrato de comisión elegido por el vendedor con el <code>tx-sender</code> del comprador. Suite Clarinet 11/11, control negativo, canary y evidencia mainnet del mismo contexto de llamada.</p>
+      </li>
+    </ul>
+
+    <h2>Índice temático</h2>
+    <p>
+      <span class="tag">openNDS</span><span class="tag">Cacti</span><span class="tag">aaPanel</span>
+      <span class="tag">Jenkins</span><span class="tag">Drupal</span><span class="tag">StackingDAO</span>
+      <span class="tag">CWE-78</span><span class="tag">CWE-287</span><span class="tag">PoC</span>
+      <span class="tag">evidencia mecánica</span>
+    </p>
+
+    <p><a class="back" href="/es/">&larr; volver a tty503.com</a></p>
+  </main>
+
+  <footer class="page-footer">
+    <p class="small">tty503 · Christian Márquez · <a href="/es/">tty503.com/es</a> · <a href="/pgp/tty503.asc">PGP</a></p>
+  </footer>
+</div>
+</body>
+</html>

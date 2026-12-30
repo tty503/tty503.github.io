@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="es" dir="ltr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Cacti 1.3.0-dev: cuatro casos reportados (RCE, fuga de config, authz) | tty503</title>
+<meta name="description" content="Detalle técnico de los casos reportados contra Cacti 1.3.0-dev: C-101 realm 2 a RCE como www-data, C-91 Template Editor a config.php y RCE, C-102 realm 1 a admin, C-92 bypass de autorización y fuga de credenciales SNMP." />
+<meta name="author" content="Christian Márquez (tty503)" />
+<meta name="robots" content="index, follow" />
+<link rel="canonical" href="https://tty503.com/es/blog/cacti-1-3-0-casos.html" />
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="assets/blog.css" />
+<meta property="og:type" content="article" />
+<meta property="og:site_name" content="tty503" />
+<meta property="og:locale" content="es_VE" />
+<meta property="og:title" content="Cacti 1.3.0-dev: cuatro casos reportados" />
+<meta property="og:description" content="C-101 RCE post-auth, C-91 fuga de config.php a RCE, C-102 takeover, C-92 bypass de device records. Código, PoC y límites." />
+<meta property="og:url" content="https://tty503.com/es/blog/cacti-1-3-0-casos.html" />
+<meta name="twitter:card" content="summary" />
+<meta name="twitter:site" content="@tty_503" />
+</head>
+<body>
+<div class="fx grain" aria-hidden="true"></div>
+<div class="fx scanlines" aria-hidden="true"></div>
+<div class="fx vignette" aria-hidden="true"></div>
+<div class="page">
+  <header class="topbar">
+    <div><span class="prompt">tty503@blog:~$</span> <span class="white">cat cacti.md</span></div>
+    <div class="right">
+      <nav class="langs" aria-label="Idiomas">
+        <a href="/es/" title="Español">es</a>
+        <span class="sep" aria-hidden="true">/</span>
+        <a href="/es/blog/" aria-current="page" title="Bitácora">blog</a>
+      </nav>
+      <span class="cursor" aria-hidden="true">█</span>
+    </div>
+  </header>
+
+  <main class="article">
+    <p class="kicker">writeup · Cacti · post-auth</p>
+    <h1>Cacti 1.3.0-dev: cuatro casos reportados</h1>
+    <p class="meta2">Publicado 2026-12-30 · casos de 2026-11-05 · tty503</p>
+
+    <div class="note">
+      Los cuatro casos son <strong>post-auth</strong>: requieren una sesión autenticada. No son RCE pre-auth.
+      El objetivo de Cacti en las pruebas fue <code>develop 1.3.0.-1</code>, commit
+      <code>d66752117c54e5ff1ea6c1b09f451c24845c6377</code> (laboratorio aislado, datos sembrados y
+      hashes de fuente antes/después). Ninguno se presenta como pre-auth.
+    </div>
+
+    <h2>Resumen</h2>
+    <table>
+      <tr><th>Caso</th><th>Qué es</th><th>Primitiva</th><th>Resultado</th></tr>
+      <tr><td>C-101</td><td>Realm 2 escribe <code>input_string</code> en un data input de sistema; el poller ejecuta <code>arg1</code></td><td>RCE como <code>www-data</code></td><td>POST HTTP 302, canario del poller, 2x, negativo, cleanup rc=0</td></tr>
+      <tr><td>C-91</td><td>Template Editor (realm 12) descarga <code>include/config.php</code> dentro de un paquete firmado</td><td>Lectura de fichero + credencial MariaDB + escritura <code>poller_item</code> → RCE</td><td>3 invocaciones rc=0, canario <code>www-data</code>, 30/30 PASS</td></tr>
+      <tr><td>C-102</td><td>Realm 1 (User Administration) cambia la contraseña de cualquier cuenta, incluida admin</td><td>Toma de administrador</td><td>2x rc=0, canario como <code>www-data</code></td></tr>
+      <tr><td>C-92</td><td>Realm 3 lee dispositivos fuera de su permiso; <code>host.php</code> ignora <code>user_auth_perms</code> tipo 3</td><td>Bypass de autorización + fuga de credenciales SNMP</td><td>Verificado en runtime, 2x</td></tr>
+    </table>
+
+    <h2>C-101 — realm 2 → data_input → poller → RCE</h2>
+    <p>
+      Un usuario con <strong>solo realm 2</strong> guarda <code>input_string</code> en el data input de sistema
+      <code>id=3</code> por HTTP POST. La escritura se propaga a <code>poller_item.arg1</code>
+      (<code>action=1</code>) y el poller ejecuta ese <code>arg1</code> como <code>www-data</code>.
+      La prueba creó <code>/tmp/c101_result.txt</code> con un canario único.
+    </p>
+    <h3>Cadena con líneas</h3>
+    <table>
+      <tr><th>Paso</th><th>Fichero:línea</th><th>Hecho</th></tr>
+      <tr><td>Autorización de página</td><td><code>include/global_arrays.php:1415</code></td><td><code>data_input.php</code> exige realm 2</td></tr>
+      <tr><td>Guard ausente</td><td><code>data_input.php:90-125</code></td><td><code>form_save()</code> no llama <code>get_nonsystem_data_input()</code>; valida en <code>:101</code>, guarda en <code>:105</code>, propaga en <code>:119</code></td></tr>
+      <tr><td>Guard presente en edit</td><td><code>data_input.php:498-505</code></td><td><code>data_input_edit()</code> sí llama al guard en <code>:499</code>; el hash de <code>id=3</code> no está en la lista</td></tr>
+      <tr><td>Propagación</td><td><code>lib/utility.php:598-636</code></td><td><code>push_out_data_input_method()</code> actualiza <code>poller_item</code></td></tr>
+      <tr><td>Inserción</td><td><code>lib/utility.php:648-772</code></td><td><code>poller_update_poller_cache_from_buffer()</code> inserta <code>arg1</code></td></tr>
+      <tr><td>Construcción</td><td><code>lib/functions.php:3538-3604</code></td><td><code>get_full_script_path()</code> toma <code>input_string</code> en <code>:3565</code></td></tr>
+      <tr><td>Sink</td><td><code>cmd.php:904</code></td><td><code>exec_poll($item['arg1'], ...)</code></td></tr>
+      <tr><td>Exec</td><td><code>lib/poller.php:100-104,347-371</code></td><td><code>proc_open('exec ' . $cmd_full, ...)</code></td></tr>
+      <tr><td>Disparo</td><td><code>docker/entrypoint.sh:82-84</code></td><td>cron cada 5 min como <code>www-data</code></td></tr>
+    </table>
+    <h3>Evidencia</h3>
+    <ul>
+      <li>Usuario <code>c101test</code> (id=14), fila <code>user_auth_realm(2,14)</code> en <code>cacti-snapshot.sql:5943</code>, <code>auth_realms=2</code>.</li>
+      <li>POST <code>data_input.php</code>: HTTP 302 a <code>data_input.php?action=edit&amp;id=3</code>; <code>input_string</code> persistido y <code>poller_item.arg1</code> idéntico.</li>
+      <li>Poller/cron: canario <code>A04-R2-1793906914</code>, owner <code>www-data:www-data</code>, <code>uid=33(www-data)</code>.</li>
+      <li>Negativo: payload distinto escribe otro fichero; el positivo no aparece.</li>
+      <li>Cleanup rc=0; filas de prueba a cero; fuente 5070/5070 OK antes y después.</li>
+    </ul>
+    <div class="note">
+      <strong>Corrección documentada:</strong> una ficha previa refutó C-101 porque <code>user_auth.realm=0</code>.
+      Ese campo es el método de login; el realm de autorización vive en <code>user_auth_realm.realm_id</code>.
+      La fila <code>(2,14)</code> y el POST real demuestran lo contrario.
+    </div>
+    <p><strong>Límites:</strong> no es pre-auth; requiere una cuenta realm 2, host y data source sembrados por admin.
+       No demuestra un rol de fábrica con solo realm 2 (<code>Template Editor</code> es 2+12). No cubre 1.2.x.</p>
+
+    <h2>C-91 — Template Editor → <code>include/config.php</code> → credencial DB → RCE</h2>
+    <p>
+      <code>find_dependent_files()</code> recibe el <code>input_string</code> del template y expande
+      <code>&lt;path_cacti&gt;</code> (<code>lib/package.php:505-506</code>). La validación con <code>realpath</code>
+      solo exige que el fichero esté dentro de <code>CACTI_PATH_BASE</code> (<code>:515-525</code>); las exclusiones
+      (<code>:467-488</code>) no incluyen <code>include/config.php</code>, que se acepta (<code>:539-540</code>).
+      Al empaquetar, <code>package_template()</code> lee el fichero y lo inserta en base64 (<code>:699-711</code>).
+    </p>
+<pre><code>host_templates.php:76-80 (action=download, realm 12)
+ -&gt; api_device_template_download()            lib/api_device.php:3221
+ -&gt; find_dependent_files()                    lib/api_device.php:3369
+ -&gt; package_template()                        lib/api_device.php:3380
+ -&gt; config.php en base64 dentro del .tar     lib/package.php:699-711</code></pre>
+    <p>Con la credencial filtrada (usuario <code>cacti</code> + password de 32 hex) se inserta en
+       <code>poller</code> y <code>poller_item</code> (<code>action=1</code>, <code>arg1=/bin/echo &lt;canario&gt; &gt; /tmp/c91_db08_canary.txt</code>).
+       <code>remote_agent.php:57</code> → <code>remote_client_authorized()</code> (<code>:128-196</code>) acepta porque hay
+       más de una fila en <code>poller</code> y <code>hostname == REMOTE_ADDR</code>; <code>action=polldata</code> →
+       <code>poll_for_data()</code> (<code>:396</code>) → <code>exec_poll(arg1)</code> (<code>:463-464</code>).</p>
+    <h3>Evidencia</h3>
+    <table>
+      <tr><th>Elemento</th><th>Resultado</th></tr>
+      <tr><td><code>run.sh</code> invocación 1/2/3</td><td>rc=0, 30 PASS, 0 FAIL cada una</td></tr>
+      <tr><td>Canario</td><td><code>www-data:www-data</code>, 25 B, distinto por ronda</td></tr>
+      <tr><td>Negativos</td><td><code>local_data_ids[]=919102</code> → <code>[]</code>; sin fila poller → FATAL; credencial mala → DENIED</td></tr>
+      <tr><td>Cleanup</td><td><code>poller=1</code>, <code>poller_item=0</code>, canario ausente, rc=0</td></tr>
+    </table>
+    <p><strong>Precondiciones:</strong> realm 12 para descargar; <code>data_input.id=3</code> apuntando a
+       <code>include/config.php</code> (siembra con realm 2; el valor de fábrica es
+       <code>&lt;path_cacti&gt;/scripts/diskfree.sh &lt;partition&gt;</code>); acceso TCP a MariaDB
+       (en el lab <code>127.0.0.1:3310</code>; en instalación real puede no ser alcanzable). La clave de paquete
+       debe existir (<code>cli/genkey.php</code>) o la exportación no firma y no genera paquete
+       (<code>lib/package.php:550-556,725-744</code>).</p>
+
+    <h2>C-102 — realm 1 → cambio de contraseña de admin</h2>
+    <p>
+      <code>user_admin.php</code> permite a un usuario con realm 1 (User Administration) cambiar la contraseña
+      de cualquier cuenta, incluida la del administrador, sin re-autenticación ni comprobación de propiedad.
+      El PoC cambió la clave de admin y obtuvo sesión de administrador; desde ahí, ejecución con rol Data Inputs
+      (canario como <code>www-data</code>, 2x, rc=0).
+    </p>
+    <div class="note">
+      <strong>Revisión externa posterior:</strong> se alegó que realm 1 ya es administrativo y que un titular de
+      realm 1 puede asignar cualquier realm a cualquier cuenta mediante <code>user_admin.php</code>
+      (<code>save_component_realm_perms</code>). Se acepta como límite de frontera: el caso se publica como
+      debilidad de control de acceso sin salto de privilegio demostrado más allá del rol realm 1.
+      No se incluye como RCE pre-auth ni como escalada.
+    </div>
+
+    <h2>C-92 — bypass de autorización de dispositivos y fuga de credenciales SNMP</h2>
+    <p>
+      En <code>host.php</code>, <code>get_device_records</code> (<code>:1496-1630</code>) ignora las entradas
+      <code>user_auth_perms</code> de tipo 3. Un usuario con realm 3 (Devices) lee dispositivos fuera de su
+      permiso; la salida incluye la community SNMP en claro. Verificado en runtime, 2x, con control.
+    </p>
+    <p><strong>Límites:</strong> post-auth; no es RCE; el impacto es lectura de inventario y credenciales SNMP
+       de dispositivos. No cruza a administración del servidor.</p>
+
+    <h2>Observaciones adicionales del mismo paquete</h2>
+    <ul>
+      <li><strong>Suplantación de poller por DNS (CWE-290):</strong> un hostname de poller se autoriza
+          comprobando solo su registro A, sin PTR ni FCrDNS. Quien controle ese nombre puede actuar como poller
+          desde una petición anónima y disparar las acciones del agente remoto. No elige el comando; no es RCE.</li>
+      <li><strong>Fuga pre-auth de <code>include/config.php</code> por configuración:</strong>
+          <code>GET /cacti/include/config.PHP</code> devuelve el fuente completo (1924 B) porque la denylist de
+          Apache es case-sensitive en un árbol case-sensitive (<code>docker/apache.conf:23,31</code>). Es una
+          debilidad de despliegue (el resultado depende del sistema de ficheros), no un fallo de producto
+          independiente; se documentó como observación y no se presentó como RCE pre-auth.</li>
+    </ul>
+
+    <h2>Cronología</h2>
+    <table>
+      <tr><th>Fecha</th><th>Evento</th></tr>
+      <tr><td>2026-11-05</td><td>Paquetes de evidencia y PoC cerrados en laboratorio (C-101, C-90/C-91, C-102, C-92)</td></tr>
+      <tr><td>2026-11-06</td><td>Envío del paquete técnico al programa de divulgación</td></tr>
+      <tr><td>2026-11-10</td><td>Reenvío del paquete a otra vía; sin triage</td></tr>
+      <tr><td>2026-11-11</td><td>C-102 y C-101 enviados por separado a revisión CVD; cerrados sin evaluación</td></tr>
+      <tr><td>2026-12-30</td><td>Publicación técnica</td></tr>
+    </table>
+
+    <h2>Qué NO demuestra (conjunto)</h2>
+    <ul>
+      <li>Ningún caso es pre-auth ni funciona sin una cuenta válida.</li>
+      <li>C-101 y C-91 no crean por sí solos el usuario, host o data source: asumen una siembra de laboratorio.</li>
+      <li>C-91 depende de que <code>data_input.id=3</code> apunte a <code>config.php</code> y de que MariaDB sea alcanzable.</li>
+      <li>C-102 no cruza la frontera de un rol realm 1 que ya es administrativo.</li>
+      <li>No se probó 1.2.x ni persistencia tras reinicio.</li>
+    </ul>
+
+    <p><a class="back" href="/es/blog/">&larr; índice del blog</a></p>
+  </main>
+
+  <footer class="page-footer">
+    <p class="small">tty503 · Christian Márquez · <a href="/es/">tty503.com/es</a> · <a href="/pgp/tty503.asc">PGP</a></p>
+  </footer>
+</div>
+</body>
+</html>

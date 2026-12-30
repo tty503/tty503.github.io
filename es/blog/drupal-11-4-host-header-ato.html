@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="es" dir="ltr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Drupal 11.4.6: envenenamiento de Host en el reset de contraseña → toma de admin | tty503</title>
+<meta name="description" content="Writeup técnico de Drupal 11.4.6: Host header en POST /user/password envenena el enlace de reset, token capturado por el atacante, /admin 200. Token de un solo uso no atómico, flood race, timing y TypeError. Mitigación trusted_host_patterns medida." />
+<meta name="author" content="Christian Márquez (tty503)" />
+<meta name="robots" content="index, follow" />
+<link rel="canonical" href="https://tty503.com/es/blog/drupal-11-4-host-header-ato.html" />
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="assets/blog.css" />
+<meta property="og:type" content="article" />
+<meta property="og:site_name" content="tty503" />
+<meta property="og:locale" content="es_VE" />
+<meta property="og:title" content="Drupal 11.4.6: envenenamiento de Host en el reset → toma de admin" />
+<meta property="og:description" content="Host header poisoning, token replay 20/20, flood race y enumeración por timing. PoC, capturas y límites." />
+<meta property="og:url" content="https://tty503.com/es/blog/drupal-11-4-host-header-ato.html" />
+<meta name="twitter:card" content="summary" />
+<meta name="twitter:site" content="@tty_503" />
+</head>
+<body>
+<div class="fx grain" aria-hidden="true"></div>
+<div class="fx scanlines" aria-hidden="true"></div>
+<div class="fx vignette" aria-hidden="true"></div>
+<div class="page">
+  <header class="topbar">
+    <div><span class="prompt">tty503@blog:~$</span> <span class="white">cat drupal.md</span></div>
+    <div class="right">
+      <nav class="langs" aria-label="Idiomas">
+        <a href="/es/" title="Español">es</a>
+        <span class="sep" aria-hidden="true">/</span>
+        <a href="/es/blog/" aria-current="page" title="Bitácora">blog</a>
+      </nav>
+      <span class="cursor" aria-hidden="true">█</span>
+    </div>
+  </header>
+
+  <main class="article">
+    <p class="kicker">writeup · Drupal 11.4.6 · pre-auth con interacción</p>
+    <h1>Drupal 11.4.6: envenenamiento de Host en el reset de contraseña → toma de admin</h1>
+    <p class="meta2">Publicado 2026-12-30 · caso de 2026-11-02 · tty503</p>
+
+    <h2>Resumen</h2>
+    <p>
+      Drupal core 11.4.6, perfil estándar, <code>trusted_host_patterns</code> vacío (valor por defecto).
+      Un atacante anónimo envía <code>POST /user/password</code> con una cabecera <code>Host</code> controlada
+      (por ejemplo <code>127.0.0.1:9000</code>). Drupal genera el enlace absoluto del correo de reseteo usando
+      ese host; el correo legítimo que recibe la víctima apunta al dominio del atacante. Cuando la víctima abre
+      el enlace, el atacante captura el token de un solo uso y lo canjea contra la instancia real: obtiene sesión
+      de administrador (<code>/admin</code> y <code>/user/1/edit</code> devuelven 200).
+    </p>
+    <table>
+      <tr><th>Severidad</th><td>CVSS v4.0 8.5 HIGH <code>AV:N/AC:L/AT:N/PR:N/UI:A/VC:H/VI:H/VA:N</code></td></tr>
+      <tr><th>Vector</th><td>Red; sin credenciales; requiere que la víctima abra el correo (UI:A)</td></tr>
+      <tr><th>Producto</th><td>Drupal core 11.4.6, perfil estándar, configuración por defecto</td></tr>
+      <tr><th>Referencias de código</th><td><code>user.routing.yml:145</code>; <code>OneTimeAuthentication.php:100-108</code></td></tr>
+    </table>
+
+    <h2>Flujo del ataque</h2>
+    <table>
+      <tr><th>#</th><th>Acción</th><th>Resultado</th></tr>
+      <tr><td>1</td><td>Atacante envía <code>POST /user/password</code> con <code>Host: 127.0.0.1:9000</code></td><td>Drupal encola el correo de reseteo para la víctima</td></tr>
+      <tr><td>2</td><td>Drupal construye el enlace de reseteo con el host de la petición</td><td>El correo que llega a la víctima contiene <code>http://127.0.0.1:9000/user/reset/1/&lt;ts&gt;/&lt;hash&gt;</code></td></tr>
+      <tr><td>3</td><td>La víctima abre el correo y pulsa el enlace</td><td>La petición llega al colector del atacante con el token</td></tr>
+      <tr><td>4</td><td>El atacante canjea el token en la instancia real (<code>127.0.0.1:8090</code>)</td><td><code>/admin</code> y <code>/user/1/edit</code> devuelven 200 y sesión válida</td></tr>
+    </table>
+
+    <figure>
+      <img src="img/drupal-poster.jpg" width="1400" height="905" alt="Poster de la demo: terminal del atacante, correo de la víctima y token capturado" loading="lazy" />
+      <figcaption>// demo de dos ventanas: terminal del atacante (izquierda), navegador de la víctima con el correo (derecha). RESULT: PASS, token capturado y sesión admin.</figcaption>
+    </figure>
+    <figure>
+      <img src="img/drupal-mail.jpg" width="1400" height="905" alt="Correo de reseteo con enlace al host del atacante" loading="lazy" />
+      <figcaption>// correo de reseteo entregado a la víctima; el enlace apunta al host envenenado.</figcaption>
+    </figure>
+    <figure>
+      <img src="img/drupal-admin.jpg" width="1400" height="905" alt="Sesión de administrador tras canjear el token" loading="lazy" />
+      <figcaption>// panel de administración alcanzado con el token capturado.</figcaption>
+    </figure>
+
+    <h2>Reproducción</h2>
+<pre><code>docker compose up -d                     # laboratorio: Drupal 11.4.6 + Mailpit
+curl -X DELETE http://127.0.0.1:8025/api/v1/messages
+
+# atacante: dispara el reset con Host evil y colector en :9000
+cd audit/drupal/demo &amp;&amp; sh attack_demo.sh
+# la victima abre http://127.0.0.1:8025, lee el correo y pulsa el enlace
+# el colector registra /user/reset/... ; redeem_token.py lo canjea en :8090
+# salida esperada: /admin 200, /user/1/edit 200, RESULT: PASS</code></pre>
+    <p>El colector no reenvía la petición: sirve un portal señuelo. El terminal prueba la sesión del atacante.
+       Evidencia: <code>evidence/attacker/requests.jsonl</code>, <code>evidence/attacker/session.json</code>,
+       grabación <code>evidence/demo.mp4</code> (35 s con cursor y clics).</p>
+
+    <h2>Otros hallazgos del mismo análisis</h2>
+    <table>
+      <tr><th>ID</th><th>Hallazgo</th><th>Estado y medición</th></tr>
+      <tr><td>F-HIGH-002</td><td>Token de login de un solo uso no es atómico bajo concurrencia</td><td>PROBADO: hasta 20/20 sesiones admin en una ronda; serial 1/20; burst 1/10. CVSS 8.5</td></tr>
+      <tr><td>F-MED-003</td><td>Carrera en el flood de login</td><td>PROBADO: 9–13 intentos aceptados contra límite de 5 por IP (límite global 50/h). CVSS 7.0–8.0</td></tr>
+      <tr><td>F-INFO-001</td><td>Enumeración de usuarios por timing en <code>/user/login</code></td><td>CONFIRMADO 2×; delta ~140 ms, ratio 3.5×; CVSS 6.9</td></tr>
+      <tr><td>F-INFO-002</td><td>Enumeración de usuarios por timing en <code>/user/password</code></td><td>CONFIRMADO 2×; delta ~69 ms, ratio 2.6×; CVSS 6.9</td></tr>
+      <tr><td>F-INFO-003</td><td>Enumeración de UID por código de estado en <code>/user/{uid}</code></td><td>CONFIRMADO determinista: <code>/user/1</code> → 403; <code>/user/2</code> → 404. CVSS 5.3</td></tr>
+      <tr><td>F-MED-004</td><td>TypeError 500 pre-auth en <code>/user/reset/1/abc/x/login</code></td><td>CONFIRMADO 3/3. <code>UserController::resetPassLogin(?UserInterface, int $timestamp, string $hash)</code> recibe string no numérico. CVSS 5.3</td></tr>
+    </table>
+
+    <h2>Mitigación medida</h2>
+    <p>Se añadió a <code>sites/default/settings.php</code>:</p>
+<pre><code>$settings['trusted_host_patterns'] = ['^127\.0\.0\.1$', '^localhost$'];</code></pre>
+    <p>Con la mitigación activa, <code>Host: evil.com</code> devuelve <strong>400</strong> y el enlace del correo
+       usa el host legítimo. Se probaron 13 variantes: <code>X-Forwarded-Host</code>, <code>Forwarded</code>,
+       Host duplicado, userinfo (<code>host@evil</code>), coma, punto final, <code>%00</code>, IPv6 y absolute-form.
+       Todas devuelven 400 o ignoran la cabecera; no se encontró bypass del set probado. La mitigación cierra el
+       caso para despliegues normales. No se probaron reverse proxies que reescriban <code>Host</code> ni
+       patrones wildcard mal configurados.</p>
+
+    <h2>Cronología</h2>
+    <table>
+      <tr><th>Fecha</th><th>Evento</th></tr>
+      <tr><td>2026-11-02</td><td>Reproducción completa rc=0: Host header, token replay y flood race en un solo script</td></tr>
+      <tr><td>2026-11-01/02</td><td>Análisis de candidatos, refutaciones documentadas (<code>media/oembed</code>, views.ajax, etc.)</td></tr>
+      <tr><td>2026-11-06</td><td>Paquete enviado al programa de divulgación</td></tr>
+      <tr><td>2026-11-10</td><td>Reenvío a otra vía; sin triage</td></tr>
+      <tr><td>2026-11-11</td><td>Cerrado sin evaluación</td></tr>
+      <tr><td>2026-12-30</td><td>Publicación técnica</td></tr>
+    </table>
+
+    <h2>Qué NO demuestra</h2>
+    <ul>
+      <li>No es RCE: el impacto es toma de la cuenta de administrador (luego se puede escalar con módulos/plantillas si existieran).</li>
+      <li>No es explotación sin interacción: la víctima debe abrir el enlace del correo.</li>
+      <li>No es novedad frente a la clase conocida de Host header poisoning; se declara como debilidad de configuración por defecto con evidencia completa.</li>
+      <li>No prueba reverse proxies que reescriban <code>Host</code>, IDN/Unicode, ni wildcard mal configurados.</li>
+      <li>Las variantes de timing son estadísticas (2×), no un oráculo perfecto.</li>
+    </ul>
+
+    <p><a class="back" href="/es/blog/">&larr; índice del blog</a></p>
+  </main>
+
+  <footer class="page-footer">
+    <p class="small">tty503 · Christian Márquez · <a href="/es/">tty503.com/es</a> · <a href="/pgp/tty503.asc">PGP</a></p>
+  </footer>
+</div>
+</body>
+</html>

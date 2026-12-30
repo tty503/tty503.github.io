@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="es" dir="ltr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>aaPanel 8.22.0: bypass de autenticación por restauración de sesión → root | tty503</title>
+<meta name="description" content="Writeup técnico de aaPanel 8.22.0: panel_ssl_switch.json restaura la sesión admin con IP y User-Agent coincidentes; AddCrontab ejecuta como root. Cadena, PoC 3/3, controles, cronología del envío, sin parche y sin respuesta." />
+<meta name="author" content="Christian Márquez (tty503)" />
+<meta name="robots" content="index, follow" />
+<link rel="canonical" href="https://tty503.com/es/blog/aapanel-8-22-session-restore-rce.html" />
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="assets/blog.css" />
+<meta property="og:type" content="article" />
+<meta property="og:site_name" content="tty503" />
+<meta property="og:locale" content="es_VE" />
+<meta property="og:title" content="aaPanel 8.22.0: bypass de autenticación por restauración de sesión → root" />
+<meta property="og:description" content="panel_ssl_switch.json → restore_panel_ssl_switch_session() → sesión admin → AddCrontab como root. PoC 3/3, controles negativos, cronología del envío y ausencia de parche." />
+<meta property="og:url" content="https://tty503.com/es/blog/aapanel-8-22-session-restore-rce.html" />
+<meta name="twitter:card" content="summary" />
+<meta name="twitter:site" content="@tty_503" />
+</head>
+<body>
+<div class="fx grain" aria-hidden="true"></div>
+<div class="fx scanlines" aria-hidden="true"></div>
+<div class="fx vignette" aria-hidden="true"></div>
+<div class="page">
+  <header class="topbar">
+    <div><span class="prompt">tty503@blog:~$</span> <span class="white">cat aapanel.md</span></div>
+    <div class="right">
+      <nav class="langs" aria-label="Idiomas">
+        <a href="/es/" title="Español">es</a>
+        <span class="sep" aria-hidden="true">/</span>
+        <a href="/es/blog/" aria-current="page" title="Bitácora">blog</a>
+      </nav>
+      <span class="cursor" aria-hidden="true">█</span>
+    </div>
+  </header>
+
+  <main class="article">
+    <p class="kicker">writeup · aaPanel 8.22.0 · CWE-287 → CWE-78</p>
+    <h1>aaPanel 8.22.0: bypass de autenticación por restauración de sesión → root</h1>
+    <p class="meta2">Publicado 2026-12-30 · auditoría 2026-10-26 · tty503</p>
+
+    <h2>Resumen</h2>
+    <p>
+      Al desactivar el SSL del panel, aaPanel escribe <code>data/panel_ssl_switch.json</code> con la
+      <strong>sesión completa del administrador</strong> (incluido <code>login=True</code>). Durante los
+      <strong>180 segundos</strong> siguientes, cualquier petición a la ruta del panel que coincida con la IP y
+      el User-Agent del administrador recibe esa sesión inyectada en su propia cookie de sesión, sin credenciales.
+      Con la sesión de administrador, se crea una tarea programada (<code>AddCrontab</code>) que el panel ejecuta
+      como <code>root</code>.
+    </p>
+    <table>
+      <tr><th>Versión</th><td>aaPanel 8.22.0 (<code>class/common.py:50</code>, <code>g.version = '8.22.0'</code>); 6.8.24 no afectado (mecanismo ausente)</td></tr>
+      <tr><th>Vector</th><td>Red; el panel escucha en <code>0.0.0.0</code></td></tr>
+      <tr><th>Credenciales del atacante</th><td>Ninguna</td></tr>
+      <tr><th>Impacto</th><td>Ejecución de comandos como <code>root</code></td></tr>
+      <tr><th>Severidad</th><td>HIGH — CVSS v4.0 <code>AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:H</code> (≈7.8)</td></tr>
+      <tr><th>Clase</th><td>CWE-287 (autenticación incorrecta) → CWE-78 (inyección de comandos OS)</td></tr>
+    </table>
+
+    <h2>La cadena, con el código que la sostiene</h2>
+    <table>
+      <tr><th>#</th><th>Acción</th><th>Qué ocurre en el código del fabricante</th></tr>
+      <tr><td>P1</td><td><code>GET /aapanel</code> sin credenciales</td><td>200 + cookie de sesión anónima</td></tr>
+      <tr><td>SW</td><td>Existe el estado “SSL apagado”</td><td><code>class/config.py:1033-1040</code> y <code>class_v2/config_v2.py:1366-1374</code> escriben el fichero <strong>solo</strong> dentro de <code>SetPanelSSL</code>, alcanzable únicamente tras autenticarse como administrador</td></tr>
+      <tr><td>P2</td><td><code>GET /aapanel</code> con <code>X-Real-Ip</code> + <code>User-Agent</code> del admin</td><td><code>BTPanel/__init__.py:88</code> <code>restore_panel_ssl_switch_session()</code>: compara IP (<code>:117</code>) y UA (<code>:119</code>) y fija <code>session['admin_auth'] = True</code> (<code>:129</code>) en la sesión del atacante</td></tr>
+      <tr><td>P3</td><td><code>GET /</code> con esa cookie</td><td>Panel de administración completo + token CSRF real</td></tr>
+      <tr><td>P4</td><td><code>POST /crontab</code> con <code>action=AddCrontab</code> y <code>sBody=&lt;orden&gt;</code></td><td>El panel escribe la tarea y la ejecuta como <code>root</code></td></tr>
+      <tr><td>P5</td><td>La tarea se dispara</td><td>Artefacto con <code>uid=0(root)</code></td></tr>
+    </table>
+
+    <h3>Dos detalles que sostienen el bypass</h3>
+    <ul>
+      <li><strong>La IP no se valida contra el par real.</strong> <code>GetClientIp</code>
+          (<code>class/public/common.py:1125</code>) toma <code>X-Real-Ip</code> si parece una IP válida.
+          El atacante no necesita estar donde está el admin: lo afirma en la cabecera.</li>
+      <li><strong>El User-Agent se compara, pero no se filtra.</strong> Un <code>switch_token</code>
+          incorrecto no borra el fichero (<code>BTPanel/__init__.py:112-113</code> solo devuelve <code>False</code>),
+          así que se pueden probar User-Agents durante la ventana.</li>
+    </ul>
+
+    <h2>Precondiciones (honestas)</h2>
+    <ol>
+      <li><strong>El fichero lo escribe el panel, no el atacante.</strong> Requiere que el administrador
+          desactive SSL del panel. El PoC lo escribe a mano <em>para simular ese clic</em>.</li>
+      <li><strong>La ventana es de 180 segundos</strong>, no una condición permanente. Si el panel está en HTTP
+          sin SSL pero nadie pulsó “apagar SSL”, el fichero no existe y no hay bypass.</li>
+      <li><strong>El bypass solo se intenta en la ruta del panel.</strong> La función se invoca cuando
+          <code>request.path</code> es la ruta de administración (<code>BTPanel/__init__.py:2624</code>).
+          En despliegues Docker oficiales la ruta es <code>/aapanel</code> y es pública; en instalaciones por
+          <code>install.sh</code> la ruta es aleatoria y hay que conocerla. Si no existe
+          <code>data/admin_path.pl</code>, el panel cae a <code>/bt</code>.</li>
+      <li><strong>El atacante debe coincidir con IP y User-Agent del administrador.</strong> La IP se puede forjar;
+          el UA es adivinable (unos pocos de escritorio), pero no se conoce de antemano.</li>
+    </ol>
+
+    <h2>Prueba de concepto y evidencia</h2>
+<pre><code># build desde arbol 8.22.0 limpio (sin .git)
+docker build --platform linux/amd64 -f Dockerfile -t aapanel-822-k2-1:latest /ruta/al/arbol/8.22.0
+
+# levantar solo en loopback
+docker run -d --platform linux/amd64 --name aapanel-k2-1 \
+  -p 127.0.0.1:7800:7800 aapanel-822-k2-1:latest
+
+# cadena 3/3 y controles negativos
+python3 exploit.py --port 7800 --container aapanel-k2-1 --runs 3
+python3 exploit.py --port 7800 --container aapanel-k2-1 --controls
+
+# limpieza
+docker rm -f aapanel-k2-1</code></pre>
+    <p>El script <code>verify.sh</code> construye la imagen, levanta el panel, ejecuta la cadena tres veces
+       exigiendo <code>uid=0(root)</code> en cada una, ejecuta los controles negativos y baja el contenedor.
+       Devuelve 0 solo si todo pasa.</p>
+    <table>
+      <tr><th>Prueba</th><th>Resultado</th></tr>
+      <tr><td>Cadena completa</td><td>3/3 runs con <code>uid=0(root) gid=0(root) groups=0(root)</code></td></tr>
+      <tr><td>Disparo</td><td>La tarea la dispara el <code>crond</code> real de la imagen a los ~56 s, no el PoC</td></tr>
+      <tr><td>Controles negativos</td><td>3/3 correctos: sin <code>switch</code> no hay restore; UA distinta no restaura; IP distinta no restaura</td></tr>
+      <tr><td>Token CSRF</td><td>El HTML admin servido contiene el token real; <code>__APSESS_INVALID__</code> aparece 0 veces</td></tr>
+      <tr><td>Arquitectura</td><td>Verificada en runtime (<code>uname -m</code> → <code>x86_64</code>)</td></tr>
+      <tr><td>Cleanup</td><td><code>rc=0</code>; contenedor removido; sin residuos</td></tr>
+    </table>
+    <p><strong>Frontera de versiones:</strong> 6.8.24 no presenta el mecanismo. <code>panel_ssl_switch.json</code>
+       solo se escribe desde los dos puntos de <code>SetPanelSSL</code> (barrido del árbol). Todo el trabajo se hizo
+       en contenedores propios aislados y con el panel publicado solo en <code>127.0.0.1</code>; no se probó
+       contra instalaciones de terceros.</p>
+
+    <h2>Cronología y estado del parche</h2>
+    <table>
+      <tr><th>Fecha</th><th>Evento</th></tr>
+      <tr><td>2026-10-26</td><td>Auditoría estática y dinámica de aaPanel 8.22.0; informe consolidado y verificación de parche</td></tr>
+      <tr><td>2026-11-06</td><td>Paquete finalizado y <strong>enviado</strong> (Dockerfile, <code>verify.sh</code>, <code>exploit.py</code>, evidencia de los 3 runs, informe EN)</td></tr>
+      <tr><td>2026-11-09</td><td>Cerrado sin evaluación. Sin respuesta del fabricante</td></tr>
+      <tr><td>2026-12-30</td><td>Sin parche publicado conocido. Publicación técnica</td></tr>
+    </table>
+    <div class="note">
+      <strong>Parche:</strong> a la fecha de publicación no consta una versión corregida del mecanismo
+      <code>restore_panel_ssl_switch_session()</code> ni aviso de seguridad del fabricante. La comprobación de
+      parche con <code>.git</code> no fue posible (el árbol distribuido no trae historial); la consulta a OSV no
+      reportó vulnerabilidades para aaPanel y no hay CVE asignado. Clasificación de novedad: <code>undetermined</code>.
+      <br/><br/>
+      <strong>Sin respuesta:</strong> desde el envío del 2026-11-06 no hubo acuse ni preguntas de triage.
+    </div>
+
+    <h2>Remediación propuesta</h2>
+    <ol>
+      <li>No persistir la sesión completa del administrador en <code>panel_ssl_switch.json</code>. Guardar un identificador de un solo uso con caducidad corta.</li>
+      <li>Validar el token de restauración siempre; un <code>switch_token</code> incorrecto debe borrar el estado y cerrar la ventana.</li>
+      <li>No confiar en <code>X-Real-Ip</code> para autenticación sin proxy de confianza que lo sanee.</li>
+      <li>Restringir la restauración a la sesión que originó el cambio, no a IP+UA coincidentes.</li>
+    </ol>
+
+    <h2>Qué NO demuestra</h2>
+    <ul>
+      <li>No es pre-auth 0-click: exige la acción del administrador (desactivar SSL) y una ventana de 180 s.</li>
+      <li>No funciona en configuración por defecto sin el toggle (requiere <code>ssl.pl</code> + acción).</li>
+      <li>El spoofing de IP depende de que no haya un proxy que elimine <code>X-Real-Ip</code>.</li>
+      <li>El UA del admin debe coincidir; no hay fuga pre-auth de ese dato.</li>
+      <li>No hay pcap (limitación del laboratorio) y no se demuestra exfiltración más allá de la sesión admin restaurada.</li>
+    </ul>
+
+    <p><a class="back" href="/es/blog/">&larr; índice del blog</a></p>
+  </main>
+
+  <footer class="page-footer">
+    <p class="small">tty503 · Christian Márquez · <a href="/es/">tty503.com/es</a> · <a href="/pgp/tty503.asc">PGP</a></p>
+  </footer>
+</div>
+</body>
+</html>

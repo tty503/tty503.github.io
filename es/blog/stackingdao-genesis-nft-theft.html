@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="es" dir="ltr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>StackingDAO: robo de NFT y STX del comprador vía contrato de comisión | tty503</title>
+<meta name="description" content="Writeup técnico del mercado genesis de StackingDAO: buy-in-ustx ejecuta un contrato de comisión elegido por el vendedor con el tx-sender del comprador. Suite Clarinet 11/11, control negativo, canary y evidencia mainnet." />
+<meta name="author" content="Christian Márquez (tty503)" />
+<meta name="robots" content="index, follow" />
+<link rel="canonical" href="https://tty503.com/es/blog/stackingdao-genesis-nft-theft.html" />
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="assets/blog.css" />
+<meta property="og:type" content="article" />
+<meta property="og:site_name" content="tty503" />
+<meta property="og:locale" content="es_VE" />
+<meta property="og:title" content="StackingDAO: robo de NFT y STX del comprador vía contrato de comisión" />
+<meta property="og:description" content="buy-in-ustx ejecuta una comisión elegida por el vendedor con el tx-sender del comprador: STX, NFTs y listing diferido. PoC Clarinet y límites." />
+<meta property="og:url" content="https://tty503.com/es/blog/stackingdao-genesis-nft-theft.html" />
+<meta name="twitter:card" content="summary" />
+<meta name="twitter:site" content="@tty_503" />
+</head>
+<body>
+<div class="fx grain" aria-hidden="true"></div>
+<div class="fx scanlines" aria-hidden="true"></div>
+<div class="fx vignette" aria-hidden="true"></div>
+<div class="page">
+  <header class="topbar">
+    <div><span class="prompt">tty503@blog:~$</span> <span class="white">cat stackingdao.md</span></div>
+    <div class="right">
+      <nav class="langs" aria-label="Idiomas">
+        <a href="/es/" title="Español">es</a>
+        <span class="sep" aria-hidden="true">/</span>
+        <a href="/es/blog/" aria-current="page" title="Bitácora">blog</a>
+      </nav>
+      <span class="cursor" aria-hidden="true">█</span>
+    </div>
+  </header>
+
+  <main class="article">
+    <p class="kicker">writeup · Clarity · StackingDAO · robo de activos del comprador</p>
+    <h1>StackingDAO: robo de NFT y STX del comprador vía contrato de comisión</h1>
+    <p class="meta2">Publicado 2026-12-30 · informe 2026-11-03 · tty503</p>
+
+    <h2>Resumen</h2>
+    <p>
+      En el mercado de NFTs de retiro de StackingDAO, <code>buy-in-ustx</code> obliga al comprador a ejecutar
+      un contrato de comisión que <strong>el vendedor elige</strong> (<code>:200</code>, <code>:203</code>).
+      Clarity mantiene <code>tx-sender</code> igual al comprador dentro de esa llamada, y tanto
+      <code>transfer</code> (<code>:96</code>) como <code>stx-transfer?</code> autentican solo por
+      <code>tx-sender</code>. El contrato de comisión puede mover los STX del comprador, mover sus otros NFTs
+      genesis o plantar un listing a 1 µSTX para que el atacante los cobre después.
+    </p>
+    <table>
+      <tr><th>Contrato</th><td><code>SP4SZE494VC2YC5JYG7AYFQ44F5Q4PYV7DVMDPBG.stacking-dao-genesis-nft</code></td></tr>
+      <tr><th>Fuente desplegada</th><td>sha256 <code>942caa67a82b5c97fe032d29b54ce9289e3da1d94be9134aacc92bc44f7a6edb</code> (6492 B)</td></tr>
+      <tr><th>Líneas clave</th><td>ordenación vulnerable <code>:200-206</code>; auth <code>tx-sender</code> en <code>:96</code>; comprobación de owner con <code>or</code> en <code>:168</code></td></tr>
+      <tr><th>Alcance</th><td>15 798 NFTs genesis; 7 723 transacciones; mercado abierto a cualquier principal</td></tr>
+      <tr><th>Ejecución mainnet</th><td>ninguna: todo se ejecutó en simnet local; se cita la tx <code>0x06586d2e…</code> (bloque 9 385 722) como evidencia del mismo contexto de llamada</td></tr>
+    </table>
+
+    <h2>El fallo</h2>
+    <p>
+      El comprador paga al vendedor y, en el mismo <code>buy-in-ustx</code>, el contrato llama a la comisión
+      elegida por el vendedor con <code>contract-call?</code>. Dentro de esa llamada:
+    </p>
+<pre><code>;; resumen del contexto vulnerable (lineas del contrato desplegado)
+;; :200-206  buy-in-ustx -&gt; (contract-call? commission ... tx-sender ...)
+;; :96       (try! (nft-transfer? ... tx-sender ...))
+;; :168      (or (is-eq tx-sender owner) ...)
+;;
+;; El contrato de comision del vendedor puede hacer:
+;;   (stx-transfer? (stx-get-balance tx-sender) tx-sender attacker ...)
+;;   (nft-transfer? genesis-nft id tx-sender attacker)
+;;   (contract-call? stacking-dao-genesis-nft list-in-ustx id u1 attacker)</code></pre>
+    <p>La transferencia del NFT al comprador ocurre <strong>después</strong> del pago, y el pago ejecuta código
+       controlado por el vendedor. La comprobación de owner usa <code>or</code>, de modo que el vendedor sigue
+       siendo owner hasta que la transferencia se completa.</p>
+
+    <h3>Variantes medidas</h3>
+    <ul>
+      <li><strong>Barrido de STX:</strong> el contrato de comisión transfiere el saldo del comprador al atacante.</li>
+      <li><strong>Robo de otros NFTs genesis:</strong> mueve cualquier NFT genesis que el comprador posea.</li>
+      <li><strong>Listing diferido (defeat de wallets con deny-mode):</strong> <code>list-in-ustx</code>
+          (<code>:178</code>) solo escribe una entrada de mapa y no mueve activos, así que la transacción de la
+          víctima pasa con post-conditions exactas; el NFT se cobra en una transacción posterior del atacante a
+          1 µSTX.</li>
+      <li><strong>Otros activos SIP-010/SIP-009:</strong> el contrato de comisión de prueba mueve FT y NFT que
+          autentican por <code>tx-sender</code>.</li>
+      <li><strong>Contratos hermanos:</strong> <code>ststx-withdraw-nft-v2</code> tenía un fix incompleto
+          (<code>transfer</code> anidado después de <code>pay</code>); <code>ststx-withdraw-nft</code> usa el mismo
+          patrón que genesis (<code>or</code> + <code>pay</code> antes de <code>transfer</code>).</li>
+    </ul>
+
+    <h2>PoC y evidencia</h2>
+    <p>Suite de Clarinet con 11 pruebas, ejecutada dos veces, con control negativo benévolo
+       (<code>u1104</code>, la víctima conserva su NFT) y cuenta canary. Driver:
+       <code>exploit/exploit_h09.py</code> corre la suite dos veces y falla si algún robo no se verifica.</p>
+<pre><code># Proyecto: poc/stacking-dao-genesis-nft (Clarinet.toml)
+# Tests: 11/11 PASS, rc=0 x2
+#   genesis-market-drain.test.ts  (9 tests: STX sweep, benign control,
+#     substitution control, deny-mode controls, FT/NFT theft,
+#     genesis NFT theft, deferred listing)
+#   h09-verify.test.ts            (2 tests: deferred chain con canary,
+#     negativo benigno u1104)
+
+node_modules/.bin/clarinet test --manifest poc/stacking-dao-genesis-nft/Clarinet.toml</code></pre>
+    <table>
+      <tr><th>Artefacto</th><th>SHA-256 (extracto)</th></tr>
+      <tr><td><code>stacking-dao-genesis-nft.clar</code> (deployed)</td><td><code>942caa67…7a6edb</code></td></tr>
+      <tr><td><code>genesis-market-drain.test.ts</code></td><td><code>61fd823e…79</code></td></tr>
+      <tr><td><code>h09-verify.test.ts</code></td><td><code>a19df90d…dd</code></td></tr>
+      <tr><td><code>evil-commission.clar</code></td><td><code>6839b632…416a</code></td></tr>
+      <tr><td><code>evil-commission-deferred.clar</code></td><td><code>9100467c…2963</code></td></tr>
+      <tr><td><code>H09-report.pdf</code></td><td><code>bce461fc…31e8</code></td></tr>
+      <tr><td><code>run1.log</code> / <code>run2.log</code></td><td><code>4faba8e9…028</code> / <code>491e5eae…850</code></td></tr>
+    </table>
+
+    <h2>Impacto</h2>
+    <ul>
+      <li>Robo directo de fondos y NFTs del comprador en una compra normal del mercado genesis.</li>
+      <li>Cualquier NFT genesis que la víctima posea puede ser listado a 1 µSTX y cobrado por el atacante.</li>
+      <li>Mercado abierto a cualquier principal; listings normales vistos a 22,32, 25,89 y 85,71 STX
+          (≈ $7,29, $8,45 y $27,98 a $0,32642/STX). Última venta citada: id 3519 a 8,93 STX ($2,91) el 2026-11-01.</li>
+      <li>Los casos permit-mode o sin post-conditions exponen además el saldo completo de STX y activos
+          SIP-010/SIP-009 que autentican por <code>tx-sender</code>.</li>
+    </ul>
+
+    <h2>Remediación</h2>
+    <ol>
+      <li>No ejecutar código elegido por el vendedor con el <code>tx-sender</code> del comprador. Si la comisión
+          es obligatoria, restringirla a una lista blanca de contratos auditados o a un trait con implementación fija.</li>
+      <li>Mover el NFT (y comprobar ownership) <strong>antes</strong> de pagar, o usar <code>contract-caller</code>
+          en las transferencias en lugar de <code>tx-sender</code>.</li>
+      <li>En <code>list-in-ustx</code>, exigir pago real en la misma transacción o prohibir listings desde el flujo de compra.</li>
+      <li>Aplicar el mismo arreglo a <code>ststx-withdraw-nft</code> y revisar el fix incompleto de
+          <code>ststx-withdraw-nft-v2</code>.</li>
+    </ol>
+
+    <h2>Cronología</h2>
+    <table>
+      <tr><th>Fecha</th><th>Evento</th></tr>
+      <tr><td>2026-11-03</td><td>Informe H09 + PoC; contacto por correo con el equipo del proyecto (sin respuesta). Envío por otras vías de contacto</td></tr>
+      <tr><td>2026-11-04</td><td>PoC de contratos hermanos preparado (no enviado en primera ronda)</td></tr>
+      <tr><td>2026-11-06</td><td>Paquete H09 enviado al programa de divulgación</td></tr>
+      <tr><td>2026-11-10</td><td>Reenvío a otra vía; sin triage</td></tr>
+      <tr><td>2026-12-30</td><td>Publicación técnica</td></tr>
+    </table>
+
+    <h2>Qué NO demuestra</h2>
+    <ul>
+      <li>No es RCE ni compromiso de clave privada.</li>
+      <li>No se ejecutó ninguna transacción en mainnet; la evidencia es simnet + una tx histórica con el mismo
+          contexto de llamada.</li>
+      <li>No demuestra explotación masiva sin que una víctima compre un listing del atacante.</li>
+      <li>No demuestra que las variantes de contratos hermanos estuvieran desplegadas y activas en el momento de
+          publicación (se probaron en simnet con el código citado).</li>
+      <li>No cubre otros mercados de StackingDAO ni contratos externos al árbol analizado.</li>
+    </ul>
+
+    <p><a class="back" href="/es/blog/">&larr; índice del blog</a></p>
+  </main>
+
+  <footer class="page-footer">
+    <p class="small">tty503 · Christian Márquez · <a href="/es/">tty503.com/es</a> · <a href="/pgp/tty503.asc">PGP</a></p>
+  </footer>
+</div>
+</body>
+</html>
