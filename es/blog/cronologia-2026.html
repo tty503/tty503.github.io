@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Cronología de divulgación 2026: auditoría, envíos y respuestas | tty503</title>
-<meta name="description" content="Cronología completa de los casos técnicos de 2026: fechas de auditoría, PoC, divulgación, correcciones, respuestas recibidas y estado de parche de openNDS, Cacti, aaPanel, Jenkins, Drupal y StackingDAO." />
+<meta name="description" content="Cronología completa de los casos técnicos de 2026: fechas de auditoría, PoC, divulgación, correcciones, respuestas recibidas y estado de parche de openNDS, Cacti, aaPanel, Jenkins y Drupal." />
 <meta name="author" content="Christian Márquez (tty503)" />
 <meta name="robots" content="index, follow" />
 <link rel="canonical" href="https://tty503.com/es/blog/cronologia-2026.html" />
@@ -49,10 +49,9 @@
       <tr><td>2026-09-08</td><td>openNDS v11.0.0</td><td>Informe v1 (CWE-78 pre-auth → root). PoC con <code>custom</code> → <code>eval ndsctl</code>, 3/3, negativo, pcap. Envío inicial al programa.</td></tr>
       <tr><td>2026-10-26</td><td>aaPanel 8.22.0</td><td>Auditoría estática y dinámica. K2-1: <code>panel_ssl_switch.json</code> → <code>restore_panel_ssl_switch_session()</code> → admin → <code>AddCrontab</code> root. PoC 3/3, controles 3/3. Clasificación de novedad: <code>undetermined</code> (árbol sin <code>.git</code>; sin CVE).</td></tr>
       <tr><td>2026-11-02</td><td>Drupal 11.4.6</td><td>Reproducción completa rc=0: Host header → reset → captura de token → <code>/admin</code> 200. Token replay 20/20, flood race, timing, TypeError 500. Mitigación <code>trusted_host_patterns</code> medida.</td></tr>
-      <tr><td>2026-11-03</td><td>StackingDAO</td><td>Informe H09: <code>buy-in-ustx</code> ejecuta comisión del vendedor con <code>tx-sender</code> del comprador. Suite Clarinet 11/11, control negativo, canary. Contacto al proyecto: sin respuesta.</td></tr>
       <tr><td>2026-11-05</td><td>Cacti 1.3.0-dev</td><td>Paquetes cerrados: C-101 (realm 2 → poller RCE), C-90/C-91 (Template Editor → <code>config.php</code> → DB → RCE), C-102 (realm 1 → admin), C-92 (device authorization bypass → SNMP). Todos post-auth.</td></tr>
-      <tr><td>2026-11-06</td><td>Paquete de 8 casos</td><td>Envío conjunto: Cacti ×4, Drupal, Jenkins, StackingDAO, aaPanel. Cada caso con Docker/lab, PoC, informe EN, evidencia cruda y XML multilingüe.</td></tr>
-      <tr><td>2026-11-10</td><td>Paquete de 8 casos</td><td>Reenvío del bundle a otra vía internacional de divulgación. Sin triage.</td></tr>
+      <tr><td>2026-11-06</td><td>Paquete de 7 casos</td><td>Envío conjunto: Cacti ×4, Drupal, Jenkins, aaPanel. Cada caso con Docker/lab, PoC, informe EN, evidencia cruda y XML multilingüe.</td></tr>
+      <tr><td>2026-11-10</td><td>Paquete de 7 casos</td><td>Reenvío del bundle a otra vía internacional de divulgación. Sin triage.</td></tr>
       <tr><td>2026-11-11</td><td>openNDS + CVD</td><td>openNDS reenviado a programa; C-102 (Cacti) y Jenkins enviados por separado a revisión CVD.</td></tr>
       <tr><td>2026-11-14</td><td>openNDS</td><td>Corrección v1.1: límite de alcanzabilidad medido (403 desde <code>eth1</code> que no es <code>gatewayinterface</code>); CVSS baja de 9.8 AV:N a 8.8 AV:A. Diferencial contra parche <code>8c03750</code>/CVE-2026-38820 documentado.</td></tr>
       <tr><td>2026-11-18</td><td>openNDS</td><td>Recordatorio día 7. Sin respuesta.</td></tr>
@@ -71,12 +70,11 @@
       <tr><td><a href="aapanel-8-22-session-restore-rce.html">aaPanel 8.22.0</a></td><td>CWE-287 → root</td><td>Condicional (acción admin)</td><td>Condicional</td><td>Enviado 2026-11-06; cerrado 11-09; sin respuesta</td><td>Sin parche publicado conocido; sin CVE</td></tr>
       <tr><td><a href="jenkins-2-580-self-registration-rce.html">Jenkins 2.580.2</a></td><td>Auto-registro → admin → RCE</td><td>No</td><td>No (dos opciones)</td><td>Cerrado: no-default + documentado</td><td>Sin parche; comportamiento documentado</td></tr>
       <tr><td><a href="drupal-11-4-host-header-ato.html">Drupal 11.4.6</a></td><td>Host header → admin ATO</td><td>Sí (UI:A)</td><td>Sí (<code>trusted_host_patterns</code> vacío)</td><td>Cerrado sin evaluación</td><td>Mitigación documentada (<code>trusted_host_patterns</code>); sin CVE</td></tr>
-      <tr><td><a href="stackingdao-genesis-nft-theft.html">StackingDAO H09</a></td><td>Robo de NFT/STX al comprador</td><td>No (requiere compra)</td><td>Contrato desplegado</td><td>Contacto al proyecto sin respuesta; enviado 11-06; sin evaluación</td><td>Sin parche desplegado conocido a la fecha del informe</td></tr>
     </table>
 
     <h2>Lo que se repitió en las revisiones</h2>
     <ul>
-      <li><strong>Pre-auth RCE es el filtro dominante.</strong> Ocho de nueve casos fueron post-auth o condicionales; solo openNDS entraba en la clase que los programas pagan. El resto se publica con detalle igual.</li>
+      <li><strong>Pre-auth RCE es el filtro dominante.</strong> La mayoría de los casos fueron post-auth o condicionales; solo openNDS entraba en la clase que los programas pagan. El resto se publica con detalle igual.</li>
       <li><strong>Default config decide.</strong> Jenkins y aaPanel dependen de opciones/acciones del administrador; Drupal es default con una mitigación documentada; Cacti exige cuentas y siembra.</li>
       <li><strong>Frontera de privilegio.</strong> C-102 (realm 1 → admin) se rechazó porque el rol ya era administrativo. Queda como debilidad, no como escalada.</li>
       <li><strong>Evidencia mecánica.</strong> Cada caso conserva: rc=0, control negativo, canary cuando aplica, hash de fuente antes/después, cleanup rc=0 y 2× (o 3×) de ejecución.</li>

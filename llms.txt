@@ -56,7 +56,6 @@ Christian Márquez (tty503) is a self-taught cybersecurity researcher based in V
 - aaPanel 8.22.0 session restore RCE: https://tty503.com/es/blog/aapanel-8-22-session-restore-rce.html
 - Jenkins 2.580.2 self-registration RCE: https://tty503.com/es/blog/jenkins-2-580-self-registration-rce.html
 - Drupal 11.4.6 Host header ATO: https://tty503.com/es/blog/drupal-11-4-host-header-ato.html
-- StackingDAO genesis NFT theft: https://tty503.com/es/blog/stackingdao-genesis-nft-theft.html
 
 ## Canonical
 
